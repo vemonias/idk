@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Path Tracing vs. Ray Tracing — Single‑File Test</title>
+  <style>
+    :root { --bg:#0f172a; --panel:#0b1220; --card:#111827; --text:#e5e7eb; --muted:#94a3b8; --accent:#60a5fa; }
+    *{box-sizing:border-box}
+    body{margin:0;background:linear-gradient(180deg,#0b1220,#0f172a);color:var(--text);font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,"Helvetica Neue",Arial,"Noto Sans","Apple Color Emoji","Segoe UI Emoji";}
+    .wrap{max-width:1100px;margin:32px auto;padding:0 16px}
+    h1{font-size:28px;margin:0 0 6px;font-weight:800;letter-spacing:.3px}
+    p.sub{margin:0 0 20px;color:var(--muted)}
+    .grid{display:grid;grid-template-columns:2fr 1fr;gap:16px}
+    @media (max-width: 920px){.grid{grid-template-columns:1fr}}
+    .card{background:var(--card);border:1px solid #1f2937;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+    .card .hd{padding:12px 14px;border-bottom:1px solid #1f2937;font-weight:700}
+    .card .bd{padding:14px}
+    .canv-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+    @media (max-width: 640px){.canv-grid{grid-template-columns:1fr}}
+    .pane{background:#0b1220;border:1px solid #1f2937;border-radius:14px;padding:10px}
+    .pane .ttl{display:flex;align-items:center;gap:8px;color:#cbd5e1;font-weight:600;margin:2px 0 8px}
+    canvas{display:block;width:100%;height:auto;border-radius:10px;}
+    .ctl{display:flex;flex-direction:column;gap:14px}
+    .row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+    .row label{color:#cbd5e1;font-size:12px}
+    input[type="range"]{width:100%}
+    .btns{display:flex;flex-wrap:wrap;gap:8px}
+    button{background:#1f2937;border:1px solid #334155;color:var(--text);padding:8px 12px;border-radius:12px;cursor:pointer}
+    button.pri{background:var(--accent);border-color:#3b82f6;color:#0b1220;font-weight:700}
+    button:active{transform:translateY(1px)}
+    .hint{font-size:12px;color:var(--muted);line-height:1.35}
+    .footer{margin-top:14px;font-size:12px;color:#94a3b8;display:flex;gap:6px;align-items:center}
+    .badge{background:#1f2937;border:1px solid #334155;border-radius:999px;padding:3px 8px;font-size:11px;color:#cbd5e1}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Path Tracing vs. Ray Tracing — Single‑File Demo</h1>
+    <p class="sub">Left: classic ray tracing (direct lighting, hard shadows). Right: unbiased Monte‑Carlo path tracing (global illumination). Increase samples and bounces to see convergence.</p>
+
+    <div class="grid">
+      <div class="card">
+        <div class="hd">Render View</div>
+        <div class="bd">
+          <div class="canv-grid">
+            <div class="pane">
+              <div class="ttl">☀️ Ray Tracing (Direct)</div>
+              <canvas id="rt" width="360" height="200"></canvas>
+            </div>
+            <div class="pane">
+              <div class="ttl">✨ Path Tracing (Global Illumination)</div>
+              <canvas id="pt" width="360" height="200"></canvas>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="hd">Controls</div>
+        <div class="bd ctl">
+          <div>
+            <div class="row"><label>Scene Preset</label></div>
+            <div class="btns">
+              <button id="preset0" class="pri">Default</button>
+              <button id="preset1">Alternate</button>
+            </div>
+          </div>
+
+          <div>
+            <div class="row"><label>Ray Tracing — Samples/Pixel: <span id="rtSPPl">1</span></label></div>
+            <input id="rtSPP" type="range" min="1" max="8" step="1" value="1" />
+            <div class="row"><label>Enable Mirror Bounce</label><input id="rtSpec" type="checkbox" checked></div>
+          </div>
+
+          <div>
+            <div class="row"><label>Path Tracing — Samples/Frame: <span id="ptSPPl">1</span></label></div>
+            <input id="ptSPP" type="range" min="1" max="8" step="1" value="1" />
+            <div class="row"><label>Max Bounces: <span id="mbLbl">6</span></label></div>
+            <input id="maxB" type="range" min="2" max="12" step="1" value="6" />
+            <div class="btns">
+              <button id="pause">Pause</button>
+              <button id="seed">New Seed</button>
+              <span class="badge" id="iter">SPP: 0</span>
+            </div>
+          </div>
+
+          <div class="hint">
+            • Ray tracing = direct lighting + hard shadows. Mirror option adds one reflective bounce.<br>
+            • Path tracing = random multi-bounce paths. Starts noisy, converges to soft GI with color bleeding.<br>
+            • Try the alternate scene for different light/object placement.
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer">⚡ Educational 2D demo. Real 3D renderers add MIS, BSDF sampling, importance‑sampled lights, tone mapping, etc.</div>
+  </div>
+
+  <script>
+  // ---------- Minimal math ----------
+  const vec=(x=0,y=0)=>({x,y});
+  const add=(a,b)=>vec(a.x+b.x,a.y+b.y);
+  const sub=(a,b)=>vec(a.x-b.x,a.y-b.y);
+  const mul=(a,s)=>vec(a.x*s,a.y*s);
+  const dot=(a,b)=>a.x*b.x+a.y*b.y;
+  const len=(a)=>Math.hypot(a.x,a.y);
+  const norm=(a)=>{const l=len(a)||1;return vec(a.x/l,a.y/l)};
+  const reflect=(v,n)=>sub(v, mul(n, 2*dot(v,n)));
+  const clamp01=(x)=>Math.min(1,Math.max(0,x));
+  const gamma=(x)=>Math.pow(clamp01(x), 1/2.2);
+
+  function rng(seed){ return { s: seed|0, next(){ let x=this.s|0; x^=x<<13; x^=x>>>17; x^=x<<5; this.s=x|0; return (this.s>>>0)/4294967296; } } }
+
+  // ---------- Scene ----------
+  const MAT_DIFFUSE=0, MAT_MIRROR=1;
+  function makeScene(preset=0){
+    const walls=[
+      {a:vec(-1,-.6),b:vec(1,-.6),n:vec(0,1),albedo:[.8,.8,.8],mat:MAT_DIFFUSE,emit:[0,0,0]},
+      {a:vec(1,-.6),b:vec(1,.8),n:vec(-1,0),albedo:[.8,.8,.8],mat:MAT_DIFFUSE,emit:[0,0,0]},
+      {a:vec(1,.8),b:vec(-1,.8),n:vec(0,-1),albedo:[.8,.8,.8],mat:MAT_DIFFUSE,emit:[0,0,0]},
+      {a:vec(-1,.8),b:vec(-1,-.6),n:vec(1,0),albedo:[.8,.8,.8],mat:MAT_DIFFUSE,emit:[0,0,0]},
+    ];
+    const circles=[
+      {c:vec(-.35,-.15),r:.18,albedo:[.9,.25,.25],mat:MAT_DIFFUSE,emit:[0,0,0]},
+      {c:vec(.35,-.12),r:.20,albedo:[.98,.98,.98],mat:MAT_MIRROR,emit:[0,0,0]},
+    ];
+    const lights=[ {a:vec(-.25,.78),b:vec(.25,.78),n:vec(0,-1),power:[8,7.5,7]} ];
+    if(preset===1){
+      circles.splice(0,circles.length,
+        {c:vec(-.55,-.20),r:.16,albedo:[.25,.8,.35],mat:MAT_DIFFUSE,emit:[0,0,0]},
+        {c:vec(0,-.25),r:.15,albedo:[.35,.55,.95],mat:MAT_DIFFUSE,emit:[0,0,0]},
+        {c:vec(.55,-.15),r:.17,albedo:[.85,.75,.25],mat:MAT_DIFFUSE,emit:[0,0,0]},
+      );
+      lights.splice(0,lights.length,{a:vec(.98,-.10),b:vec(.98,.55),n:vec(-1,0),power:[9,8.6,8.2]});
+    }
+    return {walls,circles,lights};
+  }
+
+  // ---------- Geometry ----------
+  function segHit(p,d,seg){
+    const v=sub(seg.b,seg.a), w=sub(p,seg.a);
+    const denom=(v.x*(-d.y)+v.y*d.x); if(Math.abs(denom)<1e-6) return null;
+    const t=(v.x*(-w.y)+v.y*w.x)/denom; const u=(d.x*w.y-d.y*w.x)/denom;
+    if(t>1e-5 && u>=0 && u<=1){ const hit=add(p,mul(d,t)); return {t,p:hit,n:seg.n,albedo:seg.albedo,mat:seg.mat,emit:seg.emit}; }
+    return null;
+  }
+  function circleHit(p,d,c){
+    const oc=sub(p,c.c); const b=dot(oc,d); const c2=dot(oc,oc)-c.r*c.r; const disc=b*b-c2;
+    if(disc>0){ const t=-b-Math.sqrt(disc); if(t>1e-5){ const hp=add(p,mul(d,t)); const n=norm(sub(hp,c.c)); return {t,p:hp,n,albedo:c.albedo,mat:c.mat,emit:c.emit}; } }
+    return null;
+  }
+  function sceneHit(p,d,scene){
+    let best=null; for(const s of scene.walls){ const h=segHit(p,d,s); if(h && (!best||h.t<best.t)) best=h; }
+    for(const c of scene.circles){ const h=circleHit(p,d,c); if(h && (!best||h.t<best.t)) best=h; }
+    return best;
+  }
+
+  // ---------- Sampling ----------
+  function sampleHemisphere2D(n, R){
+    const u1=R.next(), u2=R.next();
+    const angle=(u1-.5)*Math.PI; const base=norm(n); const tan=vec(-base.y, base.x);
+    const t=Math.sqrt(u2); const d=add(mul(base, t*Math.cos(angle)), mul(tan, t*Math.sin(angle)));
+    return norm(d);
+  }
+
+  // ---------- Renderers ----------
+  const camera={ pos:vec(0,.2), fov:60*Math.PI/180 };
+  function dirFor(ix,iy,W,H){
+    const u=((ix+.5)/W)*2-1, v=((iy+.5)/H)*2-1; const aspect=W/H, s=Math.tan(camera.fov*.5);
+    return norm(vec(u*aspect*s, v*s - .6));
+  }
+
+  function rtRender(canvas, scene, spp, mirror){
+    const ctx=canvas.getContext('2d'); const W=canvas.width, H=canvas.height; const img=ctx.createImageData(W,H);
+    function shade(p,n,alb){
+      let L=[0,0,0];
+      for(const Ls of scene.lights){
+        const mid=mul(add(Ls.a,Ls.b),.5), toL=sub(mid,p); const dist=len(toL), ldir=norm(toL);
+        const nL=Math.max(0,dot(n,ldir)); const sh=sceneHit(add(p,mul(ldir,1e-4)),ldir,scene);
+        const vis= !sh || sh.t>dist-1e-3; if(vis && nL>0){ const att=1/(dist*dist);
+          L[0]+=alb[0]*Ls.power[0]*nL*att; L[1]+=alb[1]*Ls.power[1]*nL*att; L[2]+=alb[2]*Ls.power[2]*nL*att; }
+      }
+      return L;
+    }
+    for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+      let r=0,g=0,b=0; for(let s=0;s<spp;s++){
+        const jx=spp>1?(Math.random()-.5):0, jy=spp>1?(Math.random()-.5):0;
+        const d=dirFor(x+jx,y+jy,W,H); const hit=sceneHit(camera.pos,d,scene);
+        let c=[.7,.85,1]; if(hit){ c=shade(hit.p,hit.n,hit.albedo);
+          if(mirror && hit.mat===MAT_MIRROR){ const rd=reflect(d,hit.n); const h2=sceneHit(add(hit.p,mul(rd,1e-4)),rd,scene); if(h2){ const c2=shade(h2.p,h2.n,h2.albedo); c=[.25*c[0]+.75*c2[0], .25*c[1]+.75*c2[1], .25*c[2]+.75*c2[2]]; } }
+        }
+        r+=c[0]; g+=c[1]; b+=c[2];
+      }
+      r/=spp; g/=spp; b/=spp; const i=(y*W+x)*4; img.data[i]=gamma(r)*255; img.data[i+1]=gamma(g)*255; img.data[i+2]=gamma(b)*255; img.data[i+3]=255;
+    }
+    ctx.putImageData(img,0,0);
+  }
+
+  function makePathTracer(canvas, scene){
+    const ctx=canvas.getContext('2d'); const W=canvas.width, H=canvas.height; const img=ctx.createImageData(W,H);
+    const acc=new Float32Array(W*H*3); let iter=0; let paused=false; let sppPerFrame=1; let maxB=6; let R=rng(1337);
+    function ndcRay(ix,iy){
+      const u=((ix+R.next())/W)*2-1, v=((iy+R.next())/H)*2-1; const asp=W/H, s=Math.tan(camera.fov*.5); return norm(vec(u*asp*s, v*s-.6));
+    }
+    function radiance(p,d){
+      let thr=[1,1,1], L=[0,0,0], ro=p, rd=d;
+      for(let b=0;b<maxB;b++){
+        const h=sceneHit(ro,rd,scene); if(!h){ const sky=[.7,.85,1]; L[0]+=thr[0]*sky[0]; L[1]+=thr[1]*sky[1]; L[2]+=thr[2]*sky[2]; break; }
+        if(h.emit && (h.emit[0]+h.emit[1]+h.emit[2])>0){ L[0]+=thr[0]*h.emit[0]; L[1]+=thr[1]*h.emit[1]; L[2]+=thr[2]*h.emit[2]; break; }
+        let ndir = (h.mat===MAT_MIRROR) ? reflect(rd,h.n) : sampleHemisphere2D(h.n,R);
+        const cosT=Math.max(0,dot(h.n,ndir)); const al=h.albedo; thr[0]*=al[0]*cosT; thr[1]*=al[1]*cosT; thr[2]*=al[2]*cosT;
+        if(b>2){ const pC=Math.max(.05, Math.min(.95, Math.max(thr[0],thr[1],thr[2]))); if(R.next()>pC) break; thr[0]/=pC; thr[1]/=pC; thr[2]/=pC; }
+        ro=add(h.p,mul(ndir,1e-4)); rd=ndir;
+      }
+      return L;
+    }
+    function frame(){
+      if(!paused){
+        for(let s=0;s<sppPerFrame;s++){
+          for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+            const col=radiance(camera.pos, ndcRay(x,y)); const i=(y*W+x)*3; acc[i]+=col[0]; acc[i+1]+=col[1]; acc[i+2]+=col[2];
+          }
+          iter++;
+        }
+        for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+          const idx=y*W+x, i3=idx*3; const r=acc[i3]/iter, g=acc[i3+1]/iter, b=acc[i3+2]/iter;
+          const o=idx*4; img.data[o]=gamma(r)*255; img.data[o+1]=gamma(g)*255; img.data[o+2]=gamma(b)*255; img.data[o+3]=255;
+        }
+        ctx.putImageData(img,0,0);
+      }
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+    return {
+      setSPP(v){sppPerFrame=v}, setMaxB(v){maxB=v}, togglePause(){paused=!paused}, newSeed(){R=rng((R.s+1)|0)},
+      reset(){acc.fill(0); iter=0;}, getIter(){return iter;}
+    };
+  }
+
+  // ---------- Wiring UI ----------
+  const rtC=document.getElementById('rt');
+  const ptC=document.getElementById('pt');
+  const rtSPP=document.getElementById('rtSPP');
+  const rtSPPl=document.getElementById('rtSPPl');
+  const rtSpec=document.getElementById('rtSpec');
+  const ptSPP=document.getElementById('ptSPP');
+  const ptSPPl=document.getElementById('ptSPPl');
+  const maxB=document.getElementById('maxB');
+  const mbLbl=document.getElementById('mbLbl');
+  const btnPause=document.getElementById('pause');
+  const btnSeed=document.getElementById('seed');
+  const badge=document.getElementById('iter');
+  const p0=document.getElementById('preset0');
+  const p1=document.getElementById('preset1');
+
+  let preset=0; let scene=makeScene(preset);
+  function refreshPresetButtons(){ p0.classList.toggle('pri', preset===0); p1.classList.toggle('pri', preset===1); }
+
+  function renderRT(){ rtSPPl.textContent=rtSPP.value; rtRender(rtC, scene, parseInt(rtSPP.value,10), rtSpec.checked); }
+
+  let PT = makePathTracer(ptC, scene);
+  function resetPT(){ PT.reset(); }
+
+  // Initial draw
+  renderRT();
+
+  // RT Controls
+  rtSPP.addEventListener('input', renderRT);
+  rtSpec.addEventListener('change', renderRT);
+
+  // PT Controls
+  ptSPP.addEventListener('input', ()=>{ ptSPPl.textContent=ptSPP.value; PT.setSPP(parseInt(ptSPP.value,10)); });
+  maxB.addEventListener('input', ()=>{ mbLbl.textContent=maxB.value; PT.setMaxB(parseInt(maxB.value,10)); });
+  btnPause.addEventListener('click', ()=>{ PT.togglePause(); btnPause.textContent = (btnPause.textContent==='Pause')?'Resume':'Pause'; });
+  btnSeed.addEventListener('click', ()=>{ PT.newSeed(); resetPT(); });
+  setInterval(()=>{ badge.textContent='SPP: '+PT.getIter(); }, 250);
+
+  // Presets
+  function setPreset(v){ preset=v; refreshPresetButtons(); scene=makeScene(preset); renderRT(); PT = makePathTracer(ptC, scene); }
+  p0.addEventListener('click', ()=>setPreset(0));
+  p1.addEventListener('click', ()=>setPreset(1));
+  refreshPresetButtons();
+  </script>
+</body>
+</html>
